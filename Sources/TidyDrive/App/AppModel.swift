@@ -103,12 +103,14 @@ final class AppModel: ObservableObject {
         }
 
         let previouslyChosen = selection
-        let previousIDs = Set(result?.items.map(\.id) ?? [])
+        let previousDefaults = Dictionary((result?.items ?? []).map { ($0.id, $0.selectedByDefault) },
+                                          uniquingKeysWith: { first, _ in first })
         result = scanned
-        // Keep the user's choices for items that are still there, default
-        // the new ones.
+        // Keep what the user changed. Everything else follows the new default,
+        // which moves when, say, a dev server starts or stops.
         selection = Set(scanned.items.compactMap { item in
-            if previousIDs.contains(item.id) { return previouslyChosen.contains(item.id) ? item.id : nil }
+            let chosen = previouslyChosen.contains(item.id)
+            if let previous = previousDefaults[item.id], previous != chosen { return chosen ? item.id : nil }
             return item.selectedByDefault ? item.id : nil
         })
         phase = .idle

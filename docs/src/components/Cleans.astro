@@ -2,7 +2,7 @@
 const rows: [string, string, string, 'safe' | 'rebuild' | 'careful', string][] = [
   ['Xcode', 'DerivedData, DeviceSupport, archives, old Xcode apps', 'rm, apps to Trash', 'safe', 'Archives and apps: careful'],
   ['Simulators', 'Unavailable devices, old runtimes', 'simctl', 'rebuild', ''],
-  ['Projects', 'node_modules, Rust target, Elixir _build and deps, .venv, Pods, .gradle and more, for 20+ ecosystems', 'rm', 'rebuild', ''],
+  ['Projects', 'node_modules, Rust target, Elixir _build and deps, .venv, Pods, .gradle and more, for 20+ ecosystems. Temp folders such as .claude/tmp', 'rm, temp to Trash', 'rebuild', 'Temp folders: safe'],
   ['Large files', 'Files over 500 MB in your project folders', 'Trash', 'careful', ''],
   ['Package caches', 'npm, pnpm, uv, Go, Cargo, Homebrew, Playwright, editor caches and about 30 more', "Tool's own clean command", 'safe', ''],
   ['ML models', 'Ollama, Hugging Face', "Tool's own remove command", 'careful', ''],
@@ -23,7 +23,7 @@ const label = { safe: 'Safe', rebuild: 'Rebuild', careful: 'Careful' };
     </div>
 
     <div class="legend">
-      <div><span class="pill safe">Safe</span><p>A cache the tool rebuilds itself.</p></div>
+      <div><span class="pill safe">Safe</span><p>A cache the tool rebuilds itself, or temp files sent to the Trash.</p></div>
       <div><span class="pill rebuild">Rebuild</span><p>Comes back with an install or build. Costs time, not data.</p></div>
       <div><span class="pill careful">Careful</span><p>May be data. Never selected by default.</p></div>
     </div>

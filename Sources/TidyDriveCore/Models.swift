@@ -2,7 +2,7 @@ import Foundation
 
 /// How bad it is when an item turns out to be gone.
 public enum Risk: String, Codable, CaseIterable, Sendable, Comparable {
-    /// A cache the tool rebuilds by itself.
+    /// A cache the tool rebuilds by itself, or temp files sent to the Trash.
     case safe
     /// Comes back with an install, build or download. Costs time, not data.
     case rebuild
@@ -19,7 +19,7 @@ public enum Risk: String, Codable, CaseIterable, Sendable, Comparable {
 
     public var explanation: String {
         switch self {
-        case .safe: return "A cache the tool rebuilds by itself."
+        case .safe: return "A cache the tool rebuilds by itself, or temp files you can put back from the Trash."
         case .rebuild: return "Comes back with an install, build or download. Costs time, not data."
         case .careful: return "May be data that does not come back."
         }
@@ -184,6 +184,16 @@ public struct CleanupItem: Codable, Hashable, Sendable, Identifiable {
     public var quitApp: String?
 
     public var isManual: Bool { if case .manual = action { return true } else { return false } }
+
+    /// What cleaning this item removes or empties. Nothing for manual items
+    /// and conversions, which do not clean a folder.
+    public var cleanablePaths: [String] {
+        switch action {
+        case .delete(let paths), .trash(let paths): return paths
+        case .commands(_, let fallback): return fallback.isEmpty ? [path].compactMap { $0 } : fallback
+        case .convert, .manual: return []
+        }
+    }
 
     public init(id: String, category: Category, group: String, title: String, detail: String,
                 path: String?, size: Int64, risk: Risk, selectedByDefault: Bool, action: CleanupAction,

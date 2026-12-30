@@ -1,9 +1,9 @@
 ---
 const rules = [
   ['Marker file', 'A folder only counts when its marker sits next to it.', 'target/ beside Cargo.toml is Rust output. A lone target/ stays.'],
-  ['Stale after 60 days', 'Only stale projects are selected for you.', 'Uncommitted changes: never stale.'],
+  ['Stale after 60 days', 'Dependencies are only selected in stale projects.', 'Build caches like .next and temp folders are selected everywhere.'],
   ['Newest version stays', 'The newest version of each language is always kept.', 'Older ones go only if no version file in your projects points at them.'],
-  ['Delete or Trash', 'Regenerable things are deleted directly.', 'Large files and Xcode apps go to the Trash.'],
+  ['Delete or Trash', 'Regenerable things are deleted directly.', 'Temp folders, large files and Xcode apps go to the Trash.'],
 ];
 ---
 <section class="block" id="decides">

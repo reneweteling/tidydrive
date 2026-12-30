@@ -5,7 +5,7 @@
 ## What it cleans
 
 - Xcode: DerivedData, archives, iOS device support, old simulators and runtimes
-- Projects: node_modules, build output (dist, target, .next, build, Pods, .venv) in stale projects; active projects can be kept
+- Projects: node_modules and build output (dist, target, build, Pods, .venv), preselected in stale projects; .next, .turbo and similar caches, preselected in every project without a running node dev server; temp folders such as .claude/tmp; projects can be kept
 - Package manager caches: npm, pnpm, Yarn, Bun, Homebrew, CocoaPods, Gradle, Maven, Cargo, pip, uv, Go, Composer and more
 - Language versions: every version installed by asdf, mise, nvm, pyenv, rbenv, rustup, SDKMAN and corepack, with the projects that use each one
 - Git worktrees, including the ones coding agents leave in .claude/worktrees, plus git gc for repositories with loose objects
@@ -16,8 +16,8 @@
 
 ## How it decides
 
-- Safe: caches that tools download again. Rebuild: output your build makes again. Careful: data that does not come back; never preselected.
-- Large files, apps and duplicates go to the Trash. Converted originals go to the Trash.
+- Safe: caches that tools download again, and temp folders that go to the Trash. Rebuild: output your build makes again. Careful: data that does not come back; never preselected.
+- Temp folders, large files, apps and duplicates go to the Trash. Converted originals go to the Trash.
 - A safety guard refuses home folders, personal folders and project roots.
 - It warns once when the disk passes 90%, and again only after it drops below 85%.
 

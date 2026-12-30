@@ -253,6 +253,7 @@ private enum DiskMapPalette {
 
 struct DiskMapView: View {
     @StateObject private var model = DiskMapModel()
+    @ObservedObject private var app = AppModel.shared
 
     init() {}
 
@@ -354,9 +355,10 @@ struct DiskMapView: View {
             Divider()
             let items = model.items
             let total = max(1, model.current?.size ?? 1)
+            let cleanable = cleanablePaths
             List(selection: $model.selectionID) {
                 ForEach(items) { node in
-                    row(node, total: total)
+                    row(node, total: total, cleanable: isCleanable(node, cleanable))
                         .tag(node.id)
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) { model.open(node) }
@@ -367,6 +369,16 @@ struct DiskMapView: View {
             Divider()
             actions
         }
+    }
+
+    /// Folders the last scan offers for cleaning. A folder that only holds
+    /// such folders is not one of them.
+    private var cleanablePaths: Set<String> {
+        Set(app.result?.items.flatMap(\.cleanablePaths) ?? [])
+    }
+
+    private func isCleanable(_ node: DiskNode, _ paths: Set<String>) -> Bool {
+        node.isDirectory && !node.isSynthetic && paths.contains(node.path)
     }
 
     private func sortButton(_ title: String, _ key: DiskMapSort) -> some View {
@@ -383,7 +395,7 @@ struct DiskMapView: View {
         .foregroundStyle(.secondary)
     }
 
-    private func row(_ node: DiskNode, total: Int64) -> some View {
+    private func row(_ node: DiskNode, total: Int64, cleanable: Bool) -> some View {
         let fraction = Double(node.size) / Double(total)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -391,6 +403,11 @@ struct DiskMapView: View {
                       : node.isDirectory ? "folder" : "doc")
                     .foregroundStyle(.secondary).frame(width: 16)
                 Text(node.name).lineLimit(1).truncationMode(.middle).font(.system(size: 12))
+                if cleanable {
+                    Image(systemName: "sparkles").font(.system(size: 10)).foregroundStyle(Theme.accent)
+                        .help("TidyDrive can clean this")
+                        .accessibilityLabel("TidyDrive can clean this")
+                }
                 Spacer(minLength: 4)
                 Text(ByteFormat.string(node.size)).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -418,6 +435,10 @@ struct DiskMapView: View {
                 Text(node.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                 Text("\(DiskMapPalette.kind(node)), \(ByteFormat.string(node.size))")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+                if isCleanable(node, cleanablePaths) {
+                    Label("TidyDrive can clean this", systemImage: "sparkles")
+                        .font(.system(size: 11)).foregroundStyle(Theme.accent)
+                }
             } else {
                 Text("Select an item to see what you can do with it.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)

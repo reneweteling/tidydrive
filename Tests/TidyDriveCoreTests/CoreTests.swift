@@ -183,6 +183,167 @@ final class ProjectScannerTests: XCTestCase {
     }
 }
 
+final class ProjectPreselectionTests: XCTestCase {
+    var dir: URL!
+    var projects: URL { dir.appendingPathComponent("projects") }
+    var shop: URL { projects.appendingPathComponent("shop") }
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("tidydrive-pre-\(UUID().uuidString)")
+        try file("projects/shop/package.json")
+        try file("projects/shop/.gitignore", "node_modules\n.next\n.turbo\n.claude\ntmp/\n")
+        for path in ["node_modules/pkg/index.js", ".next/cache/a", ".turbo/cache/a", ".claude/tmp/shot.png",
+                     ".claude/settings.local.json", ".claude/worktrees/w/file", "tmp/a.log", "temp/a.log"] {
+            try file("projects/shop/\(path)")
+        }
+        try file("projects/shop/.tmp/keep.txt")
+        try fakeLsof("exit 1")
+        try git("init", "-q")
+        try git("config", "core.excludesFile", "/dev/null")
+        try git("add", "package.json", ".gitignore", ".tmp/keep.txt")
+        try git("commit", "-q", "-m", "init")
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    private func file(_ path: String, _ text: String = "x") throws {
+        let url = dir.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func git(_ arguments: String...) throws {
+        let base = ["-C", shop.path, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        let result = Shell(resolver: ToolResolver()).run("git", base + arguments)
+        XCTAssertTrue(result.succeeded, result.stderr)
+    }
+
+    /// Stands in for lsof, so running node processes on this Mac do not count.
+    private func fakeLsof(_ body: String) throws {
+        try file("bin/lsof", "#!/bin/sh\n\(body)\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.appendingPathComponent("bin/lsof").path)
+    }
+
+    /// Node processes as lsof and ps would report them.
+    private func fakeNode(_ processes: [(pid: Int, cwd: String, command: String, listens: Bool)]) throws {
+        func lines(_ text: [String]) -> String { text.map { "echo '\($0)'" }.joined(separator: "\n") + "\n:" }
+        let listening = processes.filter(\.listens).flatMap { ["p\($0.pid)", "f12"] }
+        // The first call asks who listens, the second asks for folders.
+        try fakeLsof("""
+        case "$*" in
+        *-sTCP:LISTEN*)
+        \(lines(listening))
+        ;;
+        *-p*)
+        \(lines(cwdLines(processes.filter(\.listens))))
+        ;;
+        esac
+        exit 1
+        """)
+        try file("bin/ps", "#!/bin/sh\n\(lines(processes.map { "\($0.pid) \($0.command)" }))\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.appendingPathComponent("bin/ps").path)
+    }
+
+    private func cwdLines(_ processes: [(pid: Int, cwd: String, command: String, listens: Bool)]) -> [String] {
+        processes.flatMap { ["p\($0.pid)", "fcwd", "n\($0.cwd)"] }
+    }
+
+    private func scan(kept: [String] = []) -> [String: CleanupItem] {
+        let settings = ScanSettings(projectRoots: [projects.path], categories: [.projects], keptProjects: kept)
+        let shell = Shell(resolver: ToolResolver(loginShellPath: dir.appendingPathComponent("bin").path))
+        let (items, _) = ProjectScanner().scan(ScanContext(home: dir.path, settings: settings, shell: shell))
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.title, $0) })
+    }
+
+    func testActiveProjectPreselectsCachesOnly() throws {
+        let items = scan()
+        XCTAssertEqual(items["shop/.next"]?.selectedByDefault, true)
+        XCTAssertEqual(items["shop/.turbo"]?.selectedByDefault, true)
+        XCTAssertEqual(items["shop/node_modules"]?.selectedByDefault, false)
+        XCTAssertEqual(items["shop/.next"]?.group, "Active")
+    }
+
+    func testUncommittedChangesStillPreselectCaches() throws {
+        try file("projects/shop/package.json", "changed")
+        let items = scan()
+        XCTAssertTrue(items["shop/.next"]?.detail.contains("uncommitted changes") == true)
+        XCTAssertEqual(items["shop/.next"]?.selectedByDefault, true)
+        XCTAssertEqual(items["shop/.turbo"]?.selectedByDefault, true)
+        XCTAssertEqual(items["shop/node_modules"]?.selectedByDefault, false)
+    }
+
+    func testListeningDevServerKeepsCachesUnticked() throws {
+        try fakeNode([(1, shop.path, "node server.js", true)])
+        let items = scan()
+        XCTAssertEqual(items["shop/.next"]?.selectedByDefault, false)
+        XCTAssertTrue(items["shop/.next"]?.detail.hasSuffix(" · dev server running") == true)
+        XCTAssertEqual(items["shop/.claude/tmp"]?.selectedByDefault, true)
+    }
+
+    func testNodeThatDoesNotListenDoesNotCount() throws {
+        try fakeNode([(1, shop.path, "node build-watcher.js", false)])
+        XCTAssertEqual(scan()["shop/.next"]?.selectedByDefault, true)
+    }
+
+    func testHelperAtProjectRootDoesNotCount() throws {
+        try fakeNode([(1, shop.path, "node tests/node_modules/@playwright/test/cli.js test-server", true),
+                      (2, shop.path, "npm exec chrome-devtools-mcp@1.0.0", true)])
+        XCTAssertEqual(scan()["shop/.next"]?.selectedByDefault, true)
+    }
+
+    func testServerInTheAppFolderHoldsBackOnlyThatApp() throws {
+        for app in ["web", "admin"] {
+            try file("projects/shop/apps/\(app)/package.json")
+            try file("projects/shop/apps/\(app)/.next/a")
+        }
+        try fakeNode([(1, shop.appendingPathComponent("apps/web").path, "next-server (v16)", true)])
+        let items = scan()
+        XCTAssertEqual(items["shop/apps/web/.next"]?.selectedByDefault, false)
+        XCTAssertEqual(items["shop/apps/admin/.next"]?.selectedByDefault, true)
+    }
+
+    func testTempFoldersGoToTheTrash() throws {
+        let items = scan()
+        let claude = try XCTUnwrap(items["shop/.claude/tmp"])
+        XCTAssertEqual(claude.action, .trash([try XCTUnwrap(claude.path)]))
+        XCTAssertTrue(claude.selectedByDefault)
+        XCTAssertTrue(claude.detail.contains("goes to the Trash"))
+        XCTAssertNotNil(items["shop/tmp"], "git ignores tmp")
+        XCTAssertNil(items["shop/temp"], "git does not ignore temp")
+        XCTAssertNil(items["shop/.tmp"], "tracked files")
+        let paths = items.values.flatMap(\.cleanablePaths)
+        XCTAssertFalse(paths.contains { $0.hasSuffix("/.claude") || $0.hasSuffix("settings.local.json") || $0.contains("worktrees") })
+    }
+
+    func testIgnoredFolderWithTrackedFilesIsNotOffered() throws {
+        try git("add", "-f", "tmp/a.log")
+        XCTAssertNil(scan()["shop/tmp"])
+    }
+
+    func testSymlinksAndCheckoutsAreNotOffered() throws {
+        try file("elsewhere/a")
+        try FileManager.default.createSymbolicLink(at: shop.appendingPathComponent(".playwright-cli"),
+                                                   withDestinationURL: dir.appendingPathComponent("elsewhere"))
+        try file("projects/shop/.claude/tmp/clone/.git/HEAD")
+        let items = scan()
+        XCTAssertNil(items["shop/.playwright-cli"])
+        XCTAssertNil(items["shop/.claude/tmp"])
+    }
+
+    func testNestedArtifactInsideTempIsNotCountedTwice() throws {
+        try file("projects/shop/Gemfile")
+        try file("projects/shop/tmp/cache/a")
+        let items = scan()
+        XCTAssertNotNil(items["shop/tmp"])
+        XCTAssertNil(items["shop/tmp/cache"])
+    }
+
+    func testKeptProjectOffersNothing() throws {
+        XCTAssertTrue(scan(kept: [shop.path]).isEmpty)
+    }
+}
+
 final class CleanupItemTests: XCTestCase {
     func testCarefulIsNeverPreselected() {
         let item = CleanupItem(id: "x", category: .docker, group: "g", title: "t", detail: "d", path: nil, size: 1,

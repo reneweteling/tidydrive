@@ -24,7 +24,7 @@ Website: https://reneweteling.github.io/tidydrive/
 |---|---|---|
 | Xcode | DerivedData, DeviceSupport, Previews, simulator caches, archives, extra Xcode apps | delete, Xcode apps to the Trash |
 | Simulators | Unavailable devices, simulators unused for 90 days, runtimes | `xcrun simctl delete` |
-| Projects | Dependencies and build output for 20+ ecosystems: `node_modules`, `.next`, Rust `target`, Elixir `_build` and `deps`, `.venv`, `Pods`, `.gradle`, `vendor`... | delete |
+| Projects | Dependencies and build output for 20+ ecosystems: `node_modules`, `.next`, Rust `target`, Elixir `_build` and `deps`, `.venv`, `Pods`, `.gradle`, `vendor`... Temp folders such as `.claude/tmp` and `.playwright-cli`, plus git-ignored `tmp` | delete, temp folders to the Trash |
 | Large files | Files over 500 MB in your project folders | Trash |
 | Package caches | npm, pnpm, Yarn, Bun, uv, pip, Cargo, Go, Hex, Bundler, Gradle, Maven, Homebrew, CocoaPods, Composer, NuGet, Playwright, editors and more | the tool's own clean command where it has one |
 | ML models | Ollama, Hugging Face, LM Studio | `ollama rm`, delete |
@@ -41,7 +41,9 @@ Website: https://reneweteling.github.io/tidydrive/
 |---|---|
 | A folder counts only when its marker file sits next to it | `target/` next to `Cargo.toml` is Rust output; a lone `target/` stays |
 | Anything git tracks is skipped | A committed `vendor/` or `dist/` is source |
-| A project is stale after 60 days without a commit, never with uncommitted changes | Stale build output is preselected, active projects are not |
+| A project is stale after 60 days without a commit, never with uncommitted changes | Stale dependencies and build output are preselected, in active projects they are not |
+| Build caches such as `.next` and `.turbo` are preselected in every project, unless a node dev server is listening there | The next build or dev server recreates them |
+| Temp folders are preselected in every project and go to the Trash | Screenshots and videos in them cannot be made again, so you can put them back |
 | A language version stays when a `.tool-versions`, `.nvmrc`, `mise.toml`, `rust-toolchain.toml`... points at it, and the newest per manager always stays | Removing a version a project needs breaks that project |
 | Docker skips anything a running container uses | |
 | Media inside a git repository, the Photos library and app libraries is never touched | Website assets and test fixtures are source; libraries break when files change underneath them |

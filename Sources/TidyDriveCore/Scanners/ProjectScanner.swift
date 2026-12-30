@@ -12,7 +12,20 @@ public struct ProjectScanner: Scanner {
         var projectRoot: String
         var ecosystem: String
         var path: String
+        /// The folder holding the marker, e.g. apps/web for apps/web/.next.
+        var directory: String
+        var artifact: String
     }
+
+    /// Caches the next build or dev server start recreates by itself.
+    static let selfHealingCaches: Set<String> = [
+        ".next", ".turbo", ".parcel-cache", ".vite", ".svelte-kit", ".nuxt", ".astro", ".angular/cache", ".docusaurus"
+    ]
+    /// Scratch folders at a project root. They can hold screenshots and
+    /// videos that cannot be made again, so they only go to the Trash.
+    static let toolTempFolders = [".claude/tmp", ".playwright-cli", ".playwright-mcp"]
+    /// Only offered when git ignores them.
+    static let ignoredTempFolders = ["tmp", "temp", ".tmp"]
 
     struct ProjectInfo {
         var lastActivity: Date?
@@ -28,6 +41,7 @@ public struct ProjectScanner: Scanner {
         }
 
         var found: [Found] = []
+        var projects = Set<String>()
         for root in roots {
             for child in FileSystem.subdirectories(of: root) where !child.hasPrefix(".") {
                 // A linked git worktree has a .git file instead of a folder.
@@ -35,17 +49,31 @@ public struct ProjectScanner: Scanner {
                 var isDir: ObjCBool = false
                 if FileManager.default.fileExists(atPath: "\(root)/\(child)/.git", isDirectory: &isDir), !isDir.boolValue,
                    context.settings.categories.contains(.worktrees) { continue }
-                walk("\(root)/\(child)", depth: 1, projectRoot: "\(root)/\(child)", into: &found)
+                walk("\(root)/\(child)", depth: 1, projectRoot: "\(root)/\(child)", into: &found, projects: &projects)
             }
         }
 
-        // Drop anything git tracks: a committed vendor/ or dist/ is source.
-        let projects = Set(found.map(\.projectRoot))
-        var infos: [String: ProjectInfo] = [:]
-        for project in projects { infos[project] = projectInfo(project, context: context, found: found) }
         let kept = Set(context.settings.keptProjects.map { SafetyGuard.normalize(expandTilde($0, home: context.home)) })
         found = found.filter { !Self.isKept($0.projectRoot, kept) }
+        var temps = context.settings.categories.contains(.projects)
+            ? projects.filter { !Self.isKept($0, kept) }.sorted().flatMap { tempFolders(in: $0, kept: kept) }
+            : []
+
+        var infos: [String: ProjectInfo] = [:]
+        for project in Set((found + temps).map(\.projectRoot)) {
+            infos[project] = projectInfo(project, context: context, found: found)
+        }
+        // Drop anything git tracks: a committed vendor/ or dist/ is source.
         found = found.filter { !isTracked($0.path, in: $0.projectRoot, git: infos[$0.projectRoot]?.isGit == true, context: context) }
+        temps = temps.filter { mayOffer($0, git: infos[$0.projectRoot]?.isGit == true, context: context) }
+        // A temp folder goes as a whole, so what is inside it (Ruby's
+        // tmp/cache) is not listed again.
+        let tempPaths = Set(temps.map(\.path))
+        found = found.filter { f in !tempPaths.contains { f.path.hasPrefix($0 + "/") } }
+
+        let hasCaches = found.contains { Self.selfHealingCaches.contains($0.artifact) }
+        let servers = hasCaches ? devServers(context) : []
+        found += temps
         let sizes = Sizer.sizes(found.map(\.path))
         let staleDays = context.settings.staleDays
         var items: [CleanupItem] = []
@@ -55,12 +83,21 @@ public struct ProjectScanner: Scanner {
             let stale = !info.dirty && (age ?? 0) >= staleDays
             let projectName = (f.projectRoot as NSString).lastPathComponent
             let relative = String(f.path.dropFirst(f.projectRoot.count + 1))
+            // Ecosystem, project status, then an optional note on this folder.
+            // The project tree in the review window reads the first two.
             var detail = f.ecosystem
             if info.dirty {
                 detail += " · uncommitted changes"
             } else if let age {
                 detail += info.isGit ? " · last commit \(Self.ago(age))" : " · last change \(Self.ago(age))"
+            } else {
+                detail += " · age unknown"
             }
+            let temp = tempPaths.contains(f.path)
+            let cache = Self.selfHealingCaches.contains(f.artifact)
+            let inUse = cache && Self.isInUse(f, by: servers)
+            if temp { detail += " · goes to the Trash" }
+            if inUse { detail += " · dev server running" }
             items.append(CleanupItem(
                 id: "project:\(f.path)",
                 category: .projects,
@@ -69,15 +106,18 @@ public struct ProjectScanner: Scanner {
                 detail: detail,
                 path: f.path,
                 size: sizes[f.path] ?? 0,
-                risk: .rebuild,
-                selectedByDefault: stale,
-                action: .delete([f.path]),
+                risk: temp ? .safe : .rebuild,
+                selectedByDefault: temp || (cache ? !inUse : stale),
+                action: temp ? .trash([f.path]) : .delete([f.path]),
                 project: f.projectRoot
             ))
         }
 
         if context.settings.categories.contains(.largeFiles) {
-            items += largeFiles(roots: roots, context: context).filter { !Self.isKept($0.path ?? "", kept) }
+            items += largeFiles(roots: roots, context: context).filter { item in
+                let path = item.path ?? ""
+                return !Self.isKept(path, kept) && !tempPaths.contains { path.hasPrefix($0 + "/") }
+            }
         }
         var notes: [ScanNote] = []
         if !kept.isEmpty {
@@ -88,13 +128,14 @@ public struct ProjectScanner: Scanner {
 
     // MARK: - Walking
 
-    private func walk(_ dir: String, depth: Int, projectRoot: String, into found: inout [Found]) {
+    private func walk(_ dir: String, depth: Int, projectRoot: String, into found: inout [Found], projects: inout Set<String>) {
         let names = FileSystem.children(of: dir)
         let nameSet = Set(names)
         var project = projectRoot
         // A nested git repository (a monorepo checkout inside a folder of
         // checkouts) is its own project.
         if depth > 1, nameSet.contains(".git") { project = dir }
+        projects.insert(project)
 
         var claimed = Set<String>()
         for rule in ProjectRules.all where rule.matchesMarker(in: nameSet) {
@@ -104,7 +145,7 @@ public struct ProjectScanner: Scanner {
                 claimed.insert(artifact)
                 // The top segment of a nested artifact (tmp in tmp/cache) is
                 // still walked, but the artifact itself is not.
-                found.append(Found(projectRoot: project, ecosystem: rule.ecosystem, path: path))
+                found.append(Found(projectRoot: project, ecosystem: rule.ecosystem, path: path, directory: dir, artifact: artifact))
             }
         }
 
@@ -114,7 +155,7 @@ public struct ProjectScanner: Scanner {
             let path = "\(dir)/\(name)"
             guard isRealDirectory(path) else { continue }
             if name.hasSuffix(".app") || name.hasSuffix(".xcodeproj") || name.hasSuffix(".xcworkspace") { continue }
-            walk(path, depth: depth + 1, projectRoot: project, into: &found)
+            walk(path, depth: depth + 1, projectRoot: project, into: &found, projects: &projects)
         }
     }
 
@@ -123,6 +164,113 @@ public struct ProjectScanner: Scanner {
             return false
         }
         return values.isDirectory == true && values.isSymbolicLink != true
+    }
+
+    // MARK: - Temp folders
+
+    private func tempFolders(in root: String, kept: Set<String>) -> [Found] {
+        let names = Set(FileSystem.children(of: root))
+        return (Self.toolTempFolders + Self.ignoredTempFolders).compactMap { relative in
+            // Every step has to be a real folder, so a symlinked .claude is
+            // never followed. Names are compared exactly: Tmp is not tmp.
+            var path = root
+            var siblings = names
+            for part in relative.split(separator: "/").map(String.init) {
+                guard siblings.contains(part) else { return nil }
+                path += "/" + part
+                guard isRealDirectory(path) else { return nil }
+                siblings = Set(FileSystem.children(of: path))
+            }
+            guard !kept.contains(where: { $0.hasPrefix(path + "/") }) else { return nil }
+            return Found(projectRoot: root, ecosystem: "Temp files", path: path, directory: root, artifact: relative)
+        }
+    }
+
+    /// Stricter than the check for build output: any doubt keeps the folder.
+    private func mayOffer(_ temp: Found, git: Bool, context: ScanContext) -> Bool {
+        let needsIgnore = Self.ignoredTempFolders.contains(temp.artifact)
+        if git {
+            let tracked = context.shell.run("git", ["-C", temp.projectRoot, "ls-files", "--", temp.artifact], timeout: 15)
+            guard tracked.succeeded, tracked.stdout.isEmpty else { return false }
+            if needsIgnore, !context.shell.run("git", ["-C", temp.projectRoot, "check-ignore", "-q", "--", temp.artifact], timeout: 15).succeeded {
+                return false
+            }
+        } else if needsIgnore {
+            return false
+        }
+        return !containsCheckout(temp.path)
+    }
+
+    /// A clone or worktree parked in a temp folder has tracked files of its own.
+    private func containsCheckout(_ path: String) -> Bool {
+        guard let enumerator = FileManager.default.enumerator(atPath: path) else { return true }
+        while let entry = enumerator.nextObject() as? String {
+            let name = (entry as NSString).lastPathComponent
+            if name == ".git" { return true }
+            if name == "node_modules" { enumerator.skipDescendants() }
+        }
+        return false
+    }
+
+    // MARK: - Dev servers
+
+    /// A listening node process and the folder it runs in.
+    struct DevServer {
+        var directory: String
+        /// MCP and Playwright helpers also listen, but serve nothing built here.
+        var isHelper: Bool
+    }
+
+    private static let helperMarkers = [
+        "node_modules/@playwright/", "node_modules/playwright", "playwright-mcp", "@playwright/mcp",
+        "chrome-devtools-mcp", "@modelcontextprotocol/", "-mcp@", "-mcp/"
+    ]
+
+    /// Asked once per scan. Only node processes that listen on a TCP port
+    /// count. When lsof fails, none count as running. Its exit status is no
+    /// guide: it is 1 when either name matches nothing, so read the output.
+    private func devServers(_ context: ScanContext) -> [DevServer] {
+        // Next.js calls itself next-server, so match that name too.
+        let listening = context.shell.run("lsof", ["-nP", "-a", "-c", "node", "-c", "next-", "-iTCP", "-sTCP:LISTEN", "-Fp"], timeout: 15)
+        guard !listening.timedOut else { return [] }
+        let pids = listening.stdout.split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix("p") }
+            .map { String($0.dropFirst()) }
+            .joined(separator: ",")
+        guard !pids.isEmpty else { return [] }
+        let cwds = context.shell.run("lsof", ["-a", "-p", pids, "-d", "cwd", "-Fpn"], timeout: 15)
+        guard !cwds.timedOut else { return [] }
+        // Without ps every listener counts.
+        let helpers = Set(context.shell.run("ps", ["-o", "pid=,command=", "-p", pids], timeout: 15).stdout
+            .split(whereSeparator: \.isNewline)
+            .filter { line in Self.helperMarkers.contains { line.contains($0) } }
+            .compactMap { $0.split(separator: " ").first.map(String.init) })
+
+        var servers: [DevServer] = []
+        var pid = ""
+        for line in cwds.stdout.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("p") {
+                pid = String(line.dropFirst())
+            } else if line.hasPrefix("n/") {
+                servers.append(DevServer(directory: Self.resolved(String(line.dropFirst())), isHelper: helpers.contains(pid)))
+            }
+        }
+        return servers
+    }
+
+    /// A server in the folder holding the cache or below it, or at the
+    /// project root. A helper at the project root does not count.
+    private static func isInUse(_ found: Found, by servers: [DevServer]) -> Bool {
+        let directory = resolved(found.directory)
+        let root = resolved(found.projectRoot)
+        return servers.contains { server in
+            if server.directory == root { return !server.isHelper }
+            return server.directory == directory || server.directory.hasPrefix(directory + "/")
+        }
+    }
+
+    private static func resolved(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
     }
 
     // MARK: - Project state

@@ -249,7 +249,7 @@ struct ProjectTree: View {
         var size: Int64 { items.reduce(0) { $0 + $1.size } }
         var stale: Bool { items.contains { $0.group.hasPrefix("Stale") } }
         /// "last commit 4 months ago" or "uncommitted changes", shared by all its items.
-        var status: String { items.first?.detail.components(separatedBy: " · ").dropFirst().joined(separator: " · ") ?? "" }
+        var status: String { items.first?.detail.components(separatedBy: " · ").dropFirst().first ?? "" }
         var ecosystems: String { Array(Set(items.compactMap { $0.detail.components(separatedBy: " · ").first })).sorted().joined(separator: ", ") }
     }
 
